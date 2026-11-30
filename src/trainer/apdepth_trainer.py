@@ -48,7 +48,7 @@ from src.util import metric
 from src.util.data_loader import skip_first_batches
 from src.util.logging_util import tb_logger, eval_dic_to_text
 from src.util.loss import get_loss
-from src.util.far_supervision import masked_loss, prepare_far_supervision
+from src.util.far_supervision import masked_loss, prepare_far_supervision, skyline_ranking_loss, skyline_targets
 from src.util.lr_scheduler import IterExponential
 from src.util.metric import MetricTracker
 from src.util.alignment import align_depth_least_square
@@ -196,6 +196,18 @@ class ApDepthTrainer:
         far_cfg = self.cfg.get("far_depth_supervision", {})
         self.far_enabled = bool(far_cfg.get("enabled", False))
         self.far_weight = float(far_cfg.get("weight", 0.5))
+        skyline_cfg = self.cfg.get("skyline_supervision", {})
+        self.skyline_enabled = skyline_cfg.get("enabled", False)
+        if self.skyline_enabled:
+            self.skyline_margin = float(skyline_cfg.margin)
+            self.skyline_radius = skyline_cfg.radius
+            self.skyline_weight = float(skyline_cfg.weight)
+            if not self.far_enabled or not 0 < self.skyline_margin < 2:
+                raise ValueError("Skyline supervision requires far supervision and a margin in (0, 2)")
+            if not isinstance(self.skyline_radius, int) or self.skyline_radius < 2:
+                raise ValueError("Skyline radius must be an integer >= 2")
+            if not np.isfinite(self.skyline_weight) or self.skyline_weight <= 0:
+                raise ValueError("Skyline weight must be positive and finite")
         if self.far_enabled:
             if not np.isfinite(self.far_weight) or self.far_weight <= 0:
                 raise ValueError(
@@ -221,6 +233,7 @@ class ApDepthTrainer:
             "far_loss",
             "far_pixel_ratio",
             "far_latent_ratio",
+            *(["skyline_loss", "skyline_pair_ratio"] if self.skyline_enabled else []),
             *(
                 [
                     "latent_mse",
@@ -331,12 +344,23 @@ class ApDepthTrainer:
                         far_mask = torch.zeros_like(
                             valid_mask_for_latent, dtype=torch.bool
                         )
+                    sky = None
+                    if self.skyline_enabled and "sky_mask" in batch:
+                        semantic_sky = batch["sky_mask"].to(device).bool()
+                        # Trust metric GT in case of a class/depth disagreement.
+                        sky = semantic_sky & ~valid_mask_for_latent
+                        foreground = (valid_mask_for_latent | far_mask) & ~semantic_sky
+                        far_mask = far_mask | sky
                     depth_gt_for_latent, valid_mask_down, far_mask_down, _ = (
                         prepare_far_supervision(
                             depth_gt_for_latent, valid_mask_for_latent, far_mask
                         )
                     )
                     valid_mask_down = valid_mask_down.repeat((1, 4, 1, 1))
+                    if sky is not None:
+                        depth_gt_for_latent = skyline_targets(
+                            depth_gt_for_latent, sky, foreground, self.skyline_margin
+                        )
                     far_mask_down = far_mask_down.repeat((1, 4, 1, 1))
                 else:
                     raise NotImplementedError
@@ -385,6 +409,13 @@ class ApDepthTrainer:
                     far_mask_down,
                     far_mask,
                 )
+                if sky is not None:
+                    ranking, pairs = skyline_ranking_loss(
+                        depth, sky, foreground, self.skyline_margin, self.skyline_radius
+                    )
+                    loss = loss + self.skyline_weight * ranking
+                    self.train_metrics.update("skyline_loss", ranking.item())
+                    self.train_metrics.update("skyline_pair_ratio", pairs.float().mean().item())
                 self.train_metrics.update("loss", loss.item())
                 self.train_metrics.update("latent_freq_loss", freq_loss.item())
                 self.train_metrics.update("freq_loss_weight", freq_loss_weight)

@@ -147,6 +147,8 @@ if "__main__" == __name__:
     else:
         # Run from start
         cfg = recursive_load_config(args.config)
+        if cfg.get("initialization") == "training_checkpoint" and not args.init_checkpoint:
+            parser.error("Skyline post-training needs the completed model via --init_checkpoint")
         if cfg.get("initialization") == "base_sd2" and args.init_checkpoint is not None:
             parser.error(
                 "This config trains directly from original SD2; omit "
@@ -283,6 +285,7 @@ if "__main__" == __name__:
         mode=DatasetMode.TRAIN,
         augmentation_args=cfg.augmentation,
         depth_transform=depth_transform,
+        load_sky_mask=cfg.get("skyline_supervision", {}).get("enabled", False),
     )
     logging.debug("Augmentation: ", cfg.augmentation)
     if "mixed" == cfg_data.train.name:

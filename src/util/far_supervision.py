@@ -33,3 +33,26 @@ def masked_loss(loss_fn, prediction, target, mask):
     if selected.numel() == 0:
         return selected.sum()
     return loss_fn(selected, target.masked_select(mask)).mean()
+
+
+def skyline_targets(completed, sky, measured, margin):
+    """Reserve a small depth interval beyond measured objects on frames containing sky."""
+    cap_objects = sky.any(dim=(-2, -1), keepdim=True) & measured & ~sky
+    return torch.where(cap_objects, completed.clamp_max(1 - margin), completed)
+
+
+def skyline_ranking_loss(prediction, sky, foreground, margin, radius):
+    """Push interior sky behind the farthest measured neighbour near the silhouette."""
+    # Ignore the first pixel on either side of a class boundary for ranking.
+    def interior(mask):
+        return ~F.max_pool2d((~mask).float(), 3, 1, 1).bool()
+
+    neighbours = prediction.detach().float().masked_fill(~interior(foreground), -torch.inf)
+    width = 2 * radius + 1
+    local_far = F.max_pool2d(neighbours, (1, width), 1, (0, radius))
+    local_far = F.max_pool2d(local_far, (width, 1), 1, (radius, 0))
+    pairs = interior(sky) & torch.isfinite(local_far)
+    # Keep the desired sky depth within the normalised far plane.
+    threshold = (local_far + margin).clamp_max(1)
+    violations = F.relu(threshold[pairs] - prediction.float()[pairs])
+    return violations.sum() / max(violations.numel(), 1), pairs

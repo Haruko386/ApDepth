@@ -1,0 +1,20 @@
+# Post-train a completed 8-channel ApDepth model. Restore its matching VAE when available.
+base_config:
+- config/train_sky_finetune.yaml
+initialization: training_checkpoint
+
+# Retain SDWT on valid depth and keep the decoder frozen during post-training.
+sdwt_loss:
+  enabled: true
+  kwargs:
+    start_iter: 0
+    ramp_iters: 1
+
+skyline_supervision:
+  enabled: true
+  margin: 0.05   # Depth scale [-1, 1]
+  radius: 12     # Pixels in the training image
+  weight: 0.25
+
+trainer:
+  gradient_checkpointing: true
