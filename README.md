@@ -393,6 +393,25 @@ Monitor `train/far_loss`, `train/far_pixel_ratio` and `train/far_latent_ratio`.
 Compare KITTI and NYU against the completed Stage 2 model after post-training; this change
 alone does not establish a metric improvement.
 
+### SDWT post-training for sky behind distant objects
+
+For an 8-channel ApDepth checkpoint with sky/foreground order inversions, extract
+the official VKITTI2 RGB class labels beside the training RGB and depth data.
+For example, the mask for `depth/Scene02/clone/frames/depth/Camera_0/depth_00000.png`
+belongs at `classSegmentation/Scene02/clone/frames/classSegmentation/Camera_0/classgt_00000.png`
+under the same dataset root. The loader crops, flips and resizes the labels with the depth.
+
+```bash
+python train.py --config config/train_sdwt_skyline.yaml --init_checkpoint /path/to/completed/checkpoint --no_wandb
+```
+
+Use the U-Net and its matching VAE from the completed run if the decoder was fine-tuned.
+This configuration freezes the decoder and retains SDWT on valid pixels. On VKITTI2 frames
+with labeled sky it targets +1 for sky and caps supervised objects at +0.95.
+A local ranking loss pushes sky above nearby measured foreground in the decoded depth map.
+TensorBoard records `train/skyline_loss` and `train/skyline_pair_ratio`. Evaluate held-out
+skyline ordering alongside non-sky depth accuracy when selecting a checkpoint.
+
 ## 🛍️ Evaluating trained checkpoints
 
 The new direct-SD2 recipe saves both U-Net and VAE; use `--training_checkpoint`

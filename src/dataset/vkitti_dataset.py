@@ -20,6 +20,8 @@
 # More information about the method can be found at https://marigoldmonodepth.github.io
 # --------------------------------------------------------------------------
 
+from pathlib import PurePosixPath
+
 import torch
 
 from .base_depth_dataset import BaseDepthDataset, DepthFileNameMode
@@ -31,6 +33,7 @@ class VirtualKITTIDataset(BaseDepthDataset):
         self,
         kitti_bm_crop,  # Crop to KITTI benchmark size
         valid_mask_crop,  # Evaluation mask. [None, garg or eigen]
+        load_sky_mask=False,
         **kwargs,
     ) -> None:
         super().__init__(
@@ -42,6 +45,7 @@ class VirtualKITTIDataset(BaseDepthDataset):
             **kwargs,
         )
         self.kitti_bm_crop = kitti_bm_crop
+        self.load_sky_mask = load_sky_mask
         self.valid_mask_crop = valid_mask_crop
         assert self.valid_mask_crop in [
             None,
@@ -74,6 +78,16 @@ class VirtualKITTIDataset(BaseDepthDataset):
 
     def _load_depth_data(self, depth_rel_path, filled_rel_path):
         depth_data = super()._load_depth_data(depth_rel_path, filled_rel_path)
+        if self.load_sky_mask:
+            # The official class archive mirrors the depth archive's frames and cameras.
+            path = PurePosixPath(depth_rel_path)
+            parts = ["classSegmentation" if p == "depth" else p for p in path.parent.parts]
+            semantic_path = PurePosixPath(*parts, path.name.replace("depth_", "classgt_", 1))
+            labels = self._read_image(str(semantic_path))
+            expected = (*depth_data["depth_raw_linear"].shape[-2:], 3)
+            if labels.shape != expected:
+                raise ValueError(f"Expected aligned RGB class labels at {semantic_path}, got {labels.shape}")
+            depth_data["sky_mask"] = torch.from_numpy((labels == (90, 200, 255)).all(-1))[None]
         if self.kitti_bm_crop:
             depth_data = {
                 k: KITTIDataset.kitti_benchmark_crop(v) for k, v in depth_data.items()
