@@ -35,6 +35,7 @@ from tqdm import tqdm
 from apdepth.apdepth_pipeline import ApDepthPipeline
 from src.dataset import BaseDepthDataset, DatasetMode, get_dataset
 from src.dataset.mixed_sampler import MixedBatchSampler
+from src.dataset.crop_schedule import CropSchedule, CropScheduledDataset
 from src.trainer import get_trainer_cls
 from src.util.config_util import (
     find_value_in_omegaconf,
@@ -293,7 +294,13 @@ if "__main__" == __name__:
         assert len(cfg_data.train.prob_ls) == len(
             dataset_ls
         ), "Lengths don't match: `prob_ls` and `dataset_list`"
-        concat_dataset = ConcatDataset(dataset_ls)
+        crop_schedule = None
+        crop_knots = cfg.dataloader.get("hypersim_crop_schedule")
+        if crop_knots is None:
+            concat_dataset = ConcatDataset(dataset_ls)
+        else:
+            crop_schedule = CropSchedule(crop_knots, accumulation_steps)
+            concat_dataset = CropScheduledDataset(dataset_ls)
         mixed_sampler = MixedBatchSampler(
             src_dataset_ls=dataset_ls,
             batch_size=cfg.dataloader.max_train_batch_size,
@@ -301,6 +308,7 @@ if "__main__" == __name__:
             prob=cfg_data.train.prob_ls,
             shuffle=True,
             generator=loader_generator,
+            crop_schedule=crop_schedule,
         )
         train_loader = DataLoader(
             concat_dataset,

@@ -117,15 +117,18 @@ class BaseDepthDataset(Dataset):
         return len(self.filenames)
 
     def __getitem__(self, index):
+        return self.get_sample(index)
+
+    def get_sample(self, index, crop_probability=None):
         rasters, other = self._get_data_item(index)
 
         if DatasetMode.TRAIN == self.mode and "valid_mask_raw" in rasters:
             if rasters["valid_mask_raw"].sum() < 10:
                 new_index = random.randint(0, len(self) - 1)
-                return self.__getitem__(new_index)
+                return self.get_sample(new_index, crop_probability)
             
         if DatasetMode.TRAIN == self.mode:
-            rasters = self._training_preprocess(rasters)
+            rasters = self._training_preprocess(rasters, crop_probability)
         # merge
         outputs = rasters
         outputs.update(other)
@@ -237,7 +240,19 @@ class BaseDepthDataset(Dataset):
         # Only datasets with a known native far-depth encoding opt in.
         return torch.zeros_like(depth, dtype=torch.bool)
 
-    def _training_preprocess(self, rasters):
+    def _native_crop(self, rasters):
+        crop_h, crop_w = self.resize_to_hw
+        height, width = rasters["valid_mask_raw"].shape[-2:]
+        if height < crop_h or width < crop_w or (height, width) == (crop_h, crop_w):
+            return None
+        top = random.randint(0, height - crop_h)
+        left = random.randint(0, width - crop_w)
+        region = (..., slice(top, top + crop_h), slice(left, left + crop_w))
+        if rasters["valid_mask_raw"][region].sum() < 10:
+            return None
+        return {key: raster[region] for key, raster in rasters.items()}
+
+    def _training_preprocess(self, rasters, crop_probability=None):
         # Augmentation
         if self.augm_args is not None:
             rasters = self._augment_data(rasters)
@@ -261,12 +276,20 @@ class BaseDepthDataset(Dataset):
                     self.depth_transform.norm_min
                 )
 
-        # Resize
+        # Crop after full-frame normalization, before any downsampling.
+        if crop_probability is not None and random.random() < crop_probability:
+            cropped = self._native_crop(rasters)
+            if cropped is not None:
+                cropped["native_crop_applied"] = True
+                return cropped
+
         if self.resize_to_hw is not None:
             resize_transform = Resize(
                 size=self.resize_to_hw, interpolation=InterpolationMode.NEAREST_EXACT
             )
             rasters = {k: resize_transform(v) for k, v in rasters.items()}
+        if crop_probability is not None:
+            rasters["native_crop_applied"] = False
 
         return rasters
 

@@ -1,0 +1,11 @@
+# Same SD2.1 initialization and losses as the SDWT + FFT baseline.
+base_config:
+- config/train_sd2_sdwt_fft.yaml
+
+dataloader:
+  # [completed optimizer updates, native crop probability per Hypersim image]
+  hypersim_crop_schedule:
+  - [0, 0.10]
+  - [8000, 0.50]
+  - [12000, 0.50]
+  - [21000, 0.25]

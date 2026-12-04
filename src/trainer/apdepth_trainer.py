@@ -321,13 +321,25 @@ class ApDepthTrainer:
 
         self.train_metrics.reset()
         accumulated_step = 0
+        crop_schedule = getattr(getattr(self.train_loader, "batch_sampler", None), "crop_schedule", None)
+        crop_count = hypersim_count = 0
 
         for epoch in range(self.epoch, self.max_epoch + 1):
             self.epoch = epoch
             logging.debug(f"epoch: {self.epoch}")
+            if crop_schedule is not None:
+                # SkipBatchSampler enumerates from the start even on a mid-epoch resume.
+                crop_schedule.epoch_start_microbatch = (
+                    self.effective_iter * self.gradient_accumulation_steps
+                    + accumulated_step - self.n_batch_in_epoch
+                )
 
             # Skip previous batches when resume
             for batch in skip_first_batches(self.train_loader, self.n_batch_in_epoch):
+                if "native_crop_applied" in batch:
+                    applied = batch["native_crop_applied"]
+                    crop_count += applied.sum().item()
+                    hypersim_count += applied.numel()
                 self._set_training_mode()
                 # >>> With gradient accumulation >>>
                 # Get data
@@ -466,6 +478,13 @@ class ApDepthTrainer:
 
                     # Log to tensorboard
                     accumulated_metrics = self.train_metrics.result()
+                    if crop_schedule is not None:
+                        accumulated_metrics["hypersim_crop_probability"] = crop_schedule.probability(
+                            self.n_batch_in_epoch - 1
+                        )
+                        if hypersim_count:
+                            accumulated_metrics["hypersim_crop_ratio"] = crop_count / hypersim_count
+                        crop_count = hypersim_count = 0
                     loss_to_log = accumulated_metrics["loss"]
 
                     tb_logger.log_dic(
