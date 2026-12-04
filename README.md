@@ -254,6 +254,25 @@ python train.py \
     --resume_run output/train_sd2_sdwt_fft/checkpoint/latest --no_wandb
 ```
 
+#### Native-resolution Hypersim crop experiment
+
+```bash
+python train.py --config config/train_sd2_sdwt_fft_native_crop.yaml --no_wandb
+```
+
+This variant samples a native 480×640 crop with a probability that varies over the
+21,000 optimizer updates. Among Hypersim images, the probability increases linearly
+from 10% to 50% over the first 8,000 updates, stays at 50% through update 12,000,
+then decreases linearly to 25%. Each crop uses the full image's depth normalization
+and the same coordinates for RGB, depth and masks. Undersized images and crops
+with fewer than ten valid depth pixels fall back to the usual full-frame resize.
+
+The run keeps the 90/10 Hypersim/VKITTI sampling mix. Compare
+`train/hypersim_crop_probability` with `train/hypersim_crop_ratio` in TensorBoard
+to check how many Hypersim images actually yielded crops. Images already stored
+at 480×640 always use the full frame. To resume, pass
+`--resume_run output/train_sd2_sdwt_fft_native_crop/checkpoint/latest`.
+
 ### 🥈 Method 2: direct SD2 training with SDWT only
 
 This method uses the same original SD2.1 initialization, reconstruction-loss

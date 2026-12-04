@@ -34,13 +34,15 @@ class MixedBatchSampler(BatchSampler):
     """
 
     def __init__(
-        self, src_dataset_ls, batch_size, drop_last, shuffle, prob=None, generator=None
+        self, src_dataset_ls, batch_size, drop_last, shuffle, prob=None, generator=None,
+        crop_schedule=None,
     ):
         self.base_sampler = None
         self.batch_size = batch_size
         self.shuffle = shuffle
         self.drop_last = drop_last
         self.generator = generator
+        self.crop_schedule = crop_schedule
 
         self.src_dataset_ls = src_dataset_ls
         self.n_dataset = len(self.src_dataset_ls)
@@ -89,9 +91,10 @@ class MixedBatchSampler(BatchSampler):
         """_summary_
 
         Yields:
-            list(int): a batch of indics, corresponding to ConcatDataset of src_dataset_ls
+            A batch of flat ConcatDataset indices, or (source, index, crop probability)
+            requests when a crop schedule is configured.
         """
-        for _ in range(self.n_total_batch):
+        for batch_number in range(self.n_total_batch):
             idx_ds = torch.multinomial(
                 self.prob, 1, replacement=True, generator=self.generator
             ).item()
@@ -100,6 +103,10 @@ class MixedBatchSampler(BatchSampler):
                 self.raw_batches[idx_ds] = list(self.src_batch_samplers[idx_ds])
             # get a batch from list
             batch_raw = self.raw_batches[idx_ds].pop()
+            if self.crop_schedule is not None:
+                probability = self.crop_schedule.probability(batch_number)
+                yield [(idx_ds, index, probability) for index in batch_raw]
+                continue
             # shift by cumulative dataset length
             shift = self.cum_dataset_length[idx_ds]
             batch = [n + shift for n in batch_raw]
