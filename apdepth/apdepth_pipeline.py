@@ -47,6 +47,7 @@ from tqdm.auto import tqdm
 from transformers import CLIPTextModel, CLIPTokenizer
 
 from .util.batchsize import find_batch_size
+from .geometry import extract_prior, predict_latent
 from .util.ensemble import ensemble_depth
 from .util.image_util import (
     chw2hwc,
@@ -142,6 +143,7 @@ class ApDepthPipeline(DiffusionPipeline):
         self.default_processing_resolution = default_processing_resolution
 
         self.empty_text_embed = None
+        self.geometry = None
         
         da2_config = {
             'encoder': 'vitg',  # 'vits' 'vitb', 'vitl', 'vitg'
@@ -363,7 +365,8 @@ class ApDepthPipeline(DiffusionPipeline):
         device = self.device
         # preprare data
         rgb_in = rgb_in.to(device)
-        depth_da2 = self.da2.infer_batch(rgb_in).to(device)
+        depth_da2, features = extract_prior(self, rgb_in)
+        depth_da2 = depth_da2.to(device)
 
         with torch.no_grad():
             # Encode image
@@ -382,9 +385,7 @@ class ApDepthPipeline(DiffusionPipeline):
             [depth_da2_latent, rgb_latent],dim=1
         ) # this order is important
 
-        depth_latent = self.unet(
-            unet_input, 1, encoder_hidden_states=batch_empty_text_embed
-        ).sample  # [B, 4, h, w]
+        depth_latent = predict_latent(self, unet_input, batch_empty_text_embed, features)
 
         depth = self.decode_depth(depth_latent)
 

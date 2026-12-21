@@ -31,6 +31,7 @@ from torchvision import transforms
 
 from apdepth import ApDepthPipeline
 from apdepth.util.checkpoint import load_training_components
+from apdepth.geometry import load_geometry
 
 EXTENSION_LIST = [".jpg", ".jpeg", ".png"]
 
@@ -229,6 +230,8 @@ if "__main__" == __name__:
         pass  # run without xformers
 
     pipe = pipe.to(device)
+    if args.training_checkpoint:
+        pipe.geometry = load_geometry(args.training_checkpoint, pipe.unet)
     logging.info(
         f"scale_invariant: {pipe.scale_invariant}, shift_invariant: {pipe.shift_invariant}"
     )

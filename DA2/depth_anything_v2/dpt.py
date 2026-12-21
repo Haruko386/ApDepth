@@ -114,7 +114,7 @@ class DPTHead(nn.Module):
             nn.Identity(),
         )
     
-    def forward(self, out_features, patch_h, patch_w):
+    def forward(self, out_features, patch_h, patch_w, return_pyramid=False):
         out = []
         for i, x in enumerate(out_features):
             if self.use_clstoken:
@@ -146,6 +146,8 @@ class DPTHead(nn.Module):
         out = self.scratch.output_conv1(path_1)
         out = F.interpolate(out, (int(patch_h * 14), int(patch_w * 14)), mode="bilinear", align_corners=True)
         out = self.scratch.output_conv2(out)
+        if return_pyramid:
+            return out, (layer_1_rn, layer_2_rn, layer_3_rn, layer_4_rn)
         
         return out
 
@@ -244,7 +246,7 @@ class DepthAnythingV2(nn.Module):
         return depth_m11.to(dtype=output_dtype)
     
     @torch.no_grad()
-    def infer_batch(self, images: torch.Tensor):
+    def infer_batch(self, images: torch.Tensor, *, pyramid=False, visual=False):
         """Build a three-channel DA2 prior compatible with ApDepth's SD2 VAE.
 
         Args:
@@ -293,7 +295,16 @@ class DepthAnythingV2(nn.Module):
         )
 
         # DA2 relative output is disparity-like (near is large), not metric depth.
-        disparity = F.relu(self.depth_head(features, patch_h, patch_w))
+        maps = tokens = None
+        if pyramid:
+            raw, maps = self.depth_head(features, patch_h, patch_w, return_pyramid=True)
+        else:
+            raw = self.depth_head(features, patch_h, patch_w)
+        if visual:
+            tokens = features[-1][0].transpose(1, 2).reshape(
+                images.shape[0], -1, patch_h, patch_w
+            )
+        disparity = F.relu(raw)
         disparity = F.interpolate(
             disparity, size=(H, W), mode="bilinear", align_corners=False
         )
@@ -303,7 +314,10 @@ class DepthAnythingV2(nn.Module):
             disparity, output_dtype=output_dtype
         )
 
-        return depth_m11.repeat(1, 3, 1, 1)
+        prior = depth_m11.repeat(1, 3, 1, 1)
+        if pyramid or visual:
+            return prior, (maps, tokens)
+        return prior
 
     
     

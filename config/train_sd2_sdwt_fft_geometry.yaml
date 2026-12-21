@@ -1,0 +1,17 @@
+base_config:
+- config/train_sd2_sdwt_fft.yaml
+
+# Zero-based U-Net down blocks, from finest to coarsest.
+geometry:
+  multiscale:
+    enabled: true
+    blocks: [0, 1, 2, 3]
+    width: 128
+    scale: 1.0
+  visual_attention:
+    enabled: true
+    blocks: [1, 2, 3]
+    width: 256
+    heads: 8
+    token_grid: [8, 10]
+    scale: 1.0
