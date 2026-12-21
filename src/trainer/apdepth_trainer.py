@@ -44,6 +44,7 @@ from tqdm import tqdm
 from PIL import Image
 
 from apdepth.apdepth_pipeline import ApDepthPipeline, ApDepthDepthOutput
+from apdepth.geometry import build_geometry, extract_prior, load_geometry, predict_latent
 from src.util import metric
 from src.util.data_loader import skip_first_batches
 from src.util.logging_util import tb_logger, eval_dic_to_text
@@ -164,6 +165,12 @@ class ApDepthTrainer:
         # Optimizer !should be defined after input layer is adapted
         lr = self.cfg.lr
         groups = [{"params": list(self.model.unet.parameters()), "lr": lr}]
+        geometry_cfg = OmegaConf.to_container(self.cfg.geometry, resolve=True) if "geometry" in self.cfg else None
+        self.model.geometry = build_geometry(self.model.unet, geometry_cfg)
+        if self.model.geometry is not None:
+            self.model.geometry.to(device)
+            groups[0]["params"].extend(self.model.geometry.parameters())
+            logging.info("Training DA2 geometry branches: %s", geometry_cfg)
         if self.train_decoder:
             decoder_lr = float(decoder_cfg.get("lr", lr * 0.1))
             if not np.isfinite(decoder_lr) or decoder_lr <= 0:
@@ -300,6 +307,8 @@ class ApDepthTrainer:
 
     def _set_training_mode(self):
         self.model.unet.train()
+        if self.model.geometry is not None:
+            self.model.geometry.train()
         self.model.vae.eval()
         active = self.train_decoder and self.effective_iter >= self.decoder_start_iter
         for param in self.decoder_params:
@@ -345,7 +354,8 @@ class ApDepthTrainer:
                 # Get data
                 rgb = batch["rgb_norm"].to(device)
                 depth_gt_for_latent = batch[self.gt_depth_type].to(device)
-                depth_da2 = self.model.da2.infer_batch(rgb).to(device)
+                depth_da2, features = extract_prior(self.model, rgb)
+                depth_da2 = depth_da2.to(device)
 
                 if self.gt_mask_type is not None:
                     valid_mask_for_latent = batch[self.gt_mask_type].to(device)
@@ -399,9 +409,8 @@ class ApDepthTrainer:
                 ).float()  # [B, 8, h, w]
 
                 # Predict the output
-                depth_pred = self.model.unet(
-                    unet_input, 1, text_embed
-                ).sample  # [B, 4, h, w]
+                depth_pred = predict_latent(self.model, unet_input, text_embed, features)
+                del features
                 if torch.isnan(depth_pred).any():
                     logging.warning("model_pred contains NaN.")
 
@@ -730,6 +739,8 @@ class ApDepthTrainer:
     ):
         self.model.to(self.device)
         self.model.unet.eval()
+        if self.model.geometry is not None:
+            self.model.geometry.eval()
         self.model.vae.eval()
         metric_tracker.reset()
 
@@ -842,6 +853,8 @@ class ApDepthTrainer:
         # Save UNet
         unet_path = os.path.join(ckpt_dir, "unet")
         self.model.unet.save_pretrained(unet_path, safe_serialization=True)
+        if self.model.geometry is not None:
+            self.model.geometry.save(ckpt_dir)
         logging.info(f"UNet is saved to: {unet_path}")
         if self.has_finetuned_vae:
             self.model.vae.save_pretrained(
@@ -853,6 +866,7 @@ class ApDepthTrainer:
             json.dump(
                 {
                     "base_model": self.cfg.model.pretrained_path,
+                    "geometry": self.model.geometry.config if self.model.geometry is not None else None,
                     "has_finetuned_vae": self.has_finetuned_vae,
                     "depth_normalization": OmegaConf.to_container(
                         self.cfg.depth_normalization
@@ -867,13 +881,13 @@ class ApDepthTrainer:
             state = {
                 "optimizer": self.optimizer.state_dict(),
                 "lr_scheduler": self.lr_scheduler.state_dict(),
-                "config": self.cfg,
+                "config": OmegaConf.to_container(self.cfg),
                 "effective_iter": self.effective_iter,
                 "epoch": self.epoch,
                 "n_batch_in_epoch": self.n_batch_in_epoch,
-                "best_metric": self.best_metric,
+                "best_metric": float(self.best_metric),
                 "in_evaluation": self.in_evaluation,
-                "global_seed_sequence": self.global_seed_sequence,
+                "global_seed_sequence": [int(seed) for seed in self.global_seed_sequence],
             }
             train_state_path = os.path.join(ckpt_dir, "trainer.ckpt")
             torch.save(state, train_state_path)
@@ -900,6 +914,7 @@ class ApDepthTrainer:
             state_dict = torch.load(_model_path, map_location=self.device)
         self.model.unet.load_state_dict(state_dict)
         self.model.unet.to(self.device)
+        load_geometry(ckpt_path, self.model.unet, training=True, expected=self.model.geometry)
         logging.info(f"UNet parameters are loaded from {_model_path}")
 
         vae_path = os.path.join(ckpt_path, "vae", "diffusion_pytorch_model.safetensors")

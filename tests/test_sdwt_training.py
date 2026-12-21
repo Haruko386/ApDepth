@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from diffusers import AutoencoderKL, UNet2DConditionModel
+from apdepth.geometry import predict_latent
 
 from src.trainer.apdepth_trainer import ApDepthTrainer
 from src.util.config_util import recursive_load_config
@@ -155,8 +156,12 @@ class TinyPipeline:
         return self.vae.decode(latent / 0.18215).sample.mean(1, keepdim=True)
 
 
-def make_trainer(tmp_path):
+def make_trainer(tmp_path, geometry=False):
     cfg = recursive_load_config("config/train_sd2_sdwt.yaml")
+    if geometry:
+        cfg.geometry = recursive_load_config("config/train_sd2_sdwt_fft_geometry.yaml").geometry
+        cfg.geometry.multiscale.blocks = [0]
+        cfg.geometry.visual_attention.blocks = [0]
     cfg.trainer.enable_xformers = False
     cfg.trainer.gradient_checkpointing = False
     cfg.lr_scheduler.kwargs.warmup_steps = 0
@@ -178,8 +183,9 @@ def make_trainer(tmp_path):
     )
 
 
-def test_delayed_decoder_and_checkpoint_round_trip(tmp_path):
-    trainer = make_trainer(tmp_path)
+@pytest.mark.parametrize("geometry", [False, True])
+def test_delayed_decoder_and_checkpoint_round_trip(tmp_path, geometry):
+    trainer = make_trainer(tmp_path, geometry)
     assert trainer.model.unet.config.in_channels == 8
     trainer._set_training_mode()
     assert not any(p.requires_grad for p in trainer.model.vae.parameters())
@@ -190,7 +196,8 @@ def test_delayed_decoder_and_checkpoint_round_trip(tmp_path):
     assert not any(p.requires_grad for p in trainer.model.vae.encoder.parameters())
 
     x = torch.randn(1, 8, 4, 4)
-    latent = trainer.model.unet(x, 1, trainer.empty_text_embed).sample
+    features = ([torch.randn(1, 384, 8, 8)], torch.randn(1, 1536, 8, 10)) if geometry else None
+    latent = predict_latent(trainer.model, x, trainer.empty_text_embed, features)
     pred = trainer.model.decode_depth(latent)
     loss, *_ = trainer._compute_depth_loss(
         latent,
@@ -211,8 +218,14 @@ def test_delayed_decoder_and_checkpoint_round_trip(tmp_path):
     trainer.optimizer.zero_grad()
     trainer.save_checkpoint("latest", save_train_state=True)
 
-    clone = make_trainer(tmp_path / "clone")
+    clone = make_trainer(tmp_path / "clone", geometry)
     clone.load_checkpoint(str(tmp_path / "latest"))
+    if geometry:
+        for branch in (clone.model.geometry.spatial["0"][-1], clone.model.geometry.attention["0"].output):
+            assert branch.weight.abs().sum() > 0
+            assert branch.weight in clone.optimizer.state
+        for current, restored in zip(trainer.model.geometry.parameters(), clone.model.geometry.parameters()):
+            torch.testing.assert_close(current, restored, rtol=0, atol=0)
     assert clone.effective_iter == trainer.effective_iter
     assert clone.has_finetuned_vae
     for current, restored in zip(

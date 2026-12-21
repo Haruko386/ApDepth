@@ -32,6 +32,7 @@ from tqdm.auto import tqdm
 
 from apdepth import ApDepthPipeline
 from apdepth.util.checkpoint import load_training_components
+from apdepth.geometry import load_geometry
 from src.util.seeding import seed_all
 from src.dataset import (
     BaseDepthDataset,
@@ -317,6 +318,8 @@ if "__main__" == __name__:
         logging.debug("run without xformers")
 
     pipe = pipe.to(device)
+    if args.training_checkpoint:
+        pipe.geometry = load_geometry(args.training_checkpoint, pipe.unet)
     logging.info(
         f"scale_invariant: {pipe.scale_invariant}, shift_invariant: {pipe.shift_invariant}"
     )
