@@ -273,6 +273,33 @@ to check how many Hypersim images actually yielded crops. Images already stored
 at 480×640 always use the full frame. To resume, pass
 `--resume_run output/train_sd2_sdwt_fft_native_crop/checkpoint/latest`.
 
+#### Experimental DA2 geometry conditioning
+
+```bash
+python train.py --config config/train_sd2_sdwt_fft_geometry.yaml --no_wandb
+```
+
+This experiment starts from SD2.1 with the SDWT + FFT schedule and full-frame
+training. Both branches reuse the frozen DA2 ViT-G forward pass. Each starts
+with a zero-initialized output projection and uses the U-Net learning rate.
+
+* `geometry.multiscale` projects four DPT feature maps into the inputs of
+  U-Net down blocks 0–3. `width` sets the adapter bottleneck.
+* `geometry.visual_attention` uses U-Net features as queries and pooled DINOv2
+  patch features as keys and values. `token_grid: [8, 10]` gives 80 tokens.
+  `width` must be divisible by `heads`. The original text conditioning stays active.
+
+Both sections support `enabled`, `blocks` (finest first, zero-based) and
+`scale` (residual multiplier). Start a separate run for each configuration.
+To reduce memory usage, lower `dataloader.max_train_batch_size` to 1 and
+keep the effective batch size unchanged.
+
+Resume with `--resume_run output/train_sd2_sdwt_fft_geometry/checkpoint/latest`.
+For inference use the original SD2.1 base with `--checkpoint` and the complete
+training checkpoint directory with `--training_checkpoint` in run.py or infer.py.
+Keep `geometry.safetensors` and `apdepth_training.json` alongside the U-Net
+and VAE so the inference scripts can reconstruct the trained branches.
+
 ### 🥈 Method 2: direct SD2 training with SDWT only
 
 This method uses the same original SD2.1 initialization, reconstruction-loss

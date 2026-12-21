@@ -6,6 +6,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from src.dataset import DatasetMode, get_dataset
 from src.dataset.crop_schedule import CropSchedule, CropScheduledDataset
+from src.dataset.hypersim_dataset import NativeCropPolicy
 from src.dataset.mixed_sampler import MixedBatchSampler
 from src.util.config_util import recursive_load_config
 from src.util.data_loader import skip_first_batches
@@ -13,10 +14,11 @@ from src.util.depth_transform import get_depth_normalizer
 
 
 CONFIG = "config/train_sd2_sdwt_fft_native_crop.yaml"
+EDGE_CONFIG = "config/train_sd2_sdwt_fft_edge_crop.yaml"
 
 
 @pytest.fixture
-def hypersim(tmp_path):
+def hypersim(tmp_path, request):
     cfg = recursive_load_config(CONFIG)
     split = cfg.dataset.train.dataset_list[0]
     values = np.arange(192, dtype=np.uint8).reshape(12, 16)
@@ -29,9 +31,13 @@ def hypersim(tmp_path):
     split.dir, split.filenames = ".", str(split_file)
     split.resize_to_hw = [6, 8]
     return get_dataset(split, str(tmp_path), DatasetMode.TRAIN, rgb_transform=None,
+                       hypersim_crop_policy=getattr(request, "param", None),
                        depth_transform=get_depth_normalizer(cfg.depth_normalization))
 
 
+@pytest.mark.parametrize("hypersim", [
+    None, recursive_load_config(EDGE_CONFIG).dataloader.hypersim_crop_policy,
+], indirect=True)
 def test_crop_keeps_full_frame_quantiles_and_all_rasters_registered(hypersim):
     ds = hypersim
     crop = ds.get_sample(0, crop_probability=1)
@@ -57,6 +63,30 @@ def test_fallback_for_undersized_or_invalid_region(hypersim, monkeypatch):
     assert not fallback.pop("native_crop_applied")
     for key in full:
         torch.testing.assert_close(fallback[key], full[key])
+
+
+@pytest.mark.parametrize("guided, expected_left", [(1, 8), (0, 0)])
+def test_select_thin_object_over_invalid_edges(hypersim, monkeypatch, guided, expected_left):
+    hypersim.crop_policy = NativeCropPolicy(2, guided, 0.5, 1.05)
+    data, _ = hypersim._get_data_item(0)
+    depth = data["depth_raw_linear"].fill_(2)
+    depth[:, :, 1:8:2] = 0
+    depth[:, :, 11] = 1
+    data["valid_mask_raw"] = depth > 0
+    offsets = iter([0, 0, 0, 8])
+    monkeypatch.setattr("random.randint", lambda low, high: next(offsets))
+    crop = hypersim._native_crop(data)
+    assert crop["rgb_int"][0, 0, 0].item() == expected_left
+    if guided:
+        assert crop["depth_raw_linear"][0, 0, 3] == 1
+
+
+def test_guided_crop_rejects_sparse_regions(hypersim):
+    hypersim.crop_policy = NativeCropPolicy(4, 1, 0.5, 1.05)
+    data, _ = hypersim._get_data_item(0)
+    data["valid_mask_raw"].fill_(False)
+    data["valid_mask_raw"][:, ::3] = True
+    assert not hypersim._training_preprocess(data, 1)["native_crop_applied"]
 
 
 def test_schedule_uses_optimizer_updates():

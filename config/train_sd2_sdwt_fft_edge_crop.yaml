@@ -1,0 +1,10 @@
+base_config:
+- config/train_sd2_sdwt_fft_native_crop.yaml
+
+dataloader:
+  # Conditional on the existing Hypersim native crop schedule.
+  hypersim_crop_policy:
+    candidates: 4
+    guided_fraction: 0.70
+    min_valid_fraction: 0.50
+    edge_ratio: 1.05

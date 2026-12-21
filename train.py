@@ -285,6 +285,7 @@ if "__main__" == __name__:
         base_data_dir=base_data_dir,
         mode=DatasetMode.TRAIN,
         augmentation_args=cfg.augmentation,
+        hypersim_crop_policy=cfg.dataloader.get("hypersim_crop_policy"),
         depth_transform=depth_transform,
         load_sky_mask=cfg.get("skyline_supervision", {}).get("enabled", False),
     )

@@ -29,7 +29,7 @@ class IterExponential:
             alpha = np.exp(
                 actual_iter / self.effective_length * np.log(self.final_ratio)
             )
-        return alpha
+        return float(alpha)
 
 
 if "__main__" == __name__:
